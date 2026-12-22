@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gpt-oss-120b: Ollama vs llama.cpp</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e3de;
+    --user: #eef0f3; --accent: #2f5fd0; --ok: #2e8b57; --bad: #b84a3a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --panel: #1e1e1c; --ink: #ecece8; --muted: #9a9a93; --line: #2f2f2c;
+            --user: #272a30; --accent: #7aa2ff; --ok: #5fbf88; --bad: #e07a68; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         display: flex; flex-direction: column; }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 14px 20px 10px; }
+  header h1 { font-size: 16px; font-weight: 600; margin: 0; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 0 20px; min-height: 0; }
+  .pane { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; }
+  .pane-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .pane-head .name { font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--ok); } .dot.off { background: var(--bad); }
+  .stats { margin-left: auto; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user { background: var(--user); padding: 8px 12px; border-radius: 8px; align-self: flex-end; max-width: 85%; }
+  .msg.err { color: var(--bad); }
+  details.think { color: var(--muted); font-size: 13px; }
+  details.think summary { cursor: pointer; user-select: none; }
+  details.think div { white-space: pre-wrap; margin-top: 4px; }
+  .empty { color: var(--muted); font-size: 13px; margin: auto; text-align: center; }
+  form { display: flex; gap: 8px; padding: 12px 20px 16px; align-items: flex-end; }
+  textarea { flex: 1; resize: none; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+             border-radius: 10px; padding: 10px 12px; min-height: 44px; max-height: 180px; }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button, select { font: inherit; font-size: 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
+                   color: var(--ink); padding: 9px 14px; cursor: pointer; height: 44px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>gpt-oss-120b</h1>
+  <span class="sub">Ollama and llama.cpp side by side, default settings</span>
+</header>
+<main>
+  <section class="pane" id="ollama">
+    <div class="pane-head"><span class="dot"></span><span class="name">Ollama</span><span class="stats"></span></div>
+    <div class="log"><p class="empty">Starting…</p></div>
+  </section>
+  <section class="pane" id="llamacpp">
+    <div class="pane-head"><span class="dot"></span><span class="name">llama.cpp</span><span class="stats"></span></div>
+    <div class="log"><p class="empty">Starting…</p></div>
+  </section>
+</main>
+<form id="f">
+  <textarea id="q" rows="1" placeholder="Message both models. Enter sends, Shift+Enter adds a new line."></textarea>
+  <select id="mode" title="How to run the two engines">
+    <option value="seq">One at a time</option>
+    <option value="par">Both at once</option>
+  </select>
+  <button type="button" id="clear">Clear</button>
+  <button class="primary" id="send">Send</button>
+</form>
+<script>
+const ENGINES = ["ollama", "llamacpp"];
+const hist = { ollama: [], llamacpp: [] };
+let controllers = [], busy = false;
+const $ = (id) => document.getElementById(id);
+const pane = (e) => $(e);
+const log = (e) => pane(e).querySelector(".log");
+
+function add(e, cls, text) {
+  const empty = log(e).querySelector(".empty"); if (empty) empty.remove();
+  const d = document.createElement("div"); d.className = "msg " + cls; d.textContent = text;
+  log(e).appendChild(d); log(e).scrollTop = log(e).scrollHeight; return d;
+}
+
+async function status() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    for (const e of ENGINES) {
+      pane(e).querySelector(".dot").className = "dot " + (s[e] ? "on" : "off");
+      const empty = log(e).querySelector(".empty");
+      if (empty) empty.textContent = s[e] ? "Ready. Type a message below." : "Not running yet: the model may still be loading.";
+    }
+  } catch {}
+}
+
+async function run(e, text) {
+  hist[e].push({ role: "user", content: text });
+  const think = document.createElement("details"); think.className = "think";
+  think.innerHTML = "<summary>Reasoning</summary><div></div>";
+  const out = add(e, "assistant", ""); out.before(think); think.hidden = true;
+  const stats = pane(e).querySelector(".stats");
+  const ctl = new AbortController(); controllers.push(ctl);
+  const t0 = performance.now(); let first = 0, n = 0, answer = "", server = null;
+  stats.textContent = "thinking…";
+  try {
+    const r = await fetch("/api/" + e, { method: "POST", signal: ctl.signal, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: hist[e], temperature: 0 }) });
+    if (!r.ok) throw new Error((await r.json()).error || r.statusText);
+    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+    for (;;) {
+      const { value, done } = await rd.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n"); buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith("data: {")) continue;
+        const j = JSON.parse(line.slice(6));
+        if (j.timings) server = j.timings;
+        const d = j.choices?.[0]?.delta || {};
+        const reason = d.reasoning_content || d.reasoning || "";
+        if (!reason && !d.content) continue;
+        if (!first) first = performance.now(); n++;
+        if (reason) { think.hidden = false; think.querySelector("div").textContent += reason; }
+        if (d.content) { answer += d.content; out.textContent = answer; }
+        const secs = (performance.now() - first) / 1000;
+        stats.textContent = `first token ${((first - t0) / 1000).toFixed(1)}s · ${secs > 0.5 ? (n / secs).toFixed(1) : "–"} tok/s · ${n} tok`;
+        log(e).scrollTop = log(e).scrollHeight;
+      }
+    }
+    if (server?.predicted_per_second)
+      stats.textContent += ` · engine says ${server.predicted_per_second.toFixed(1)} tok/s`;
+    hist[e].push({ role: "assistant", content: answer });
+  } catch (err) {
+    hist[e].pop();
+    if (err.name === "AbortError") { stats.textContent += " · stopped"; }
+    else { add(e, "err", String(err.message || err)); stats.textContent = ""; }
+  }
+}
+
+async function send(ev) {
+  ev.preventDefault();
+  if (busy) { controllers.forEach((c) => c.abort()); return; }
+  const text = $("q").value.trim(); if (!text) return;
+  $("q").value = ""; resize();
+  for (const e of ENGINES) add(e, "user", text);
+  busy = true; controllers = []; $("send").textContent = "Stop"; $("clear").disabled = true;
+  if ($("mode").value === "par") await Promise.all(ENGINES.map((e) => run(e, text)));
+  else for (const e of ENGINES) { if (controllers.some((c) => c.signal.aborted)) break; await run(e, text); }
+  busy = false; $("send").textContent = "Send"; $("clear").disabled = false; $("q").focus();
+}
+
+function resize() { const q = $("q"); q.style.height = "auto"; q.style.height = Math.min(q.scrollHeight, 180) + "px"; }
+$("f").addEventListener("submit", send);
+$("q").addEventListener("input", resize);
+$("q").addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); $("f").requestSubmit(); } });
+$("clear").addEventListener("click", () => {
+  for (const e of ENGINES) { hist[e] = []; log(e).innerHTML = '<p class="empty"></p>'; pane(e).querySelector(".stats").textContent = ""; }
+  status();
+});
+status(); setInterval(status, 5000); $("q").focus();
+</script>
+</body>
+</html>
