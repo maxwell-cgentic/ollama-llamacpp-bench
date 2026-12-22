@@ -1,0 +1,5 @@
+*.gguf
+*.safetensors
+models/
+results/*_raw.jsonl
+.DS_Store
